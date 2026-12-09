@@ -43,6 +43,7 @@ The repo contains jupyter notebooks and python code in two files. The starting p
 
 * Preprocessing. The [preprocessing notebook for 30cm SLR](read_calsim_and_collate_inputs_upd_dcr30cm_x2.ipynb) takes the .dss files and creates input and output csv files
 * Training and Testing. The [ANN training notebook](TF_EC_X2_training_DCR30cmSLR.ipynb) uses the csv files and builds, trains, saves and tests the neural network
+* FNET export. After training, run the final **Direct FNET export** cell. Select the stations with saved `.h5` models and set the model and template directories. The cell writes station-specific `.f90` files to `exported_fnets` without intermediate CSV files or changes to the templates. Continue to update `ann.f90` separately when the scalers change.
 
 
 

@@ -43,6 +43,9 @@ The repo contains jupyter notebooks and python code in two files. The starting p
 
 * Preprocessing. The [preprocessing notebook for 30cm SLR](read_calsim_and_collate_inputs_upd_dcr30cm_x2.ipynb) takes the .dss files and creates input and output csv files
 * Training and Testing. The [ANN training notebook](TF_EC_X2_training_DCR30cmSLR.ipynb) uses the csv files and builds, trains, saves and tests the neural network
+* Fortran export. After training, select the stations and directories in **Direct FNET export**, then run the last two cells. The first writes station FNETs from their `.h5` models. The second reads the matching `STATION-xyscaler.dump` files and writes `ann.f90` alongside them in `exported_fnets`. Use trusted dumps from the same training run. Neither step overwrites its template.
+* The scaling exporter replaces only numeric literals, using the variable names in the module, `calcdaily`, and `calcX2daily`. EC stations share seven input scalers; X2 has its own EXP and SAC overrides but shares the tide scaler with EC. Conflicting shared values at export precision stop the export. For a station subset, unselected output scalers stay unchanged, but changed shared inputs also affect unselected stations using that `ann.f90`.
+
 ## Data Location Note
 
 Required input, output, and post-processed data for this project are available in the following shared folder:

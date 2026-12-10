@@ -1,9 +1,8 @@
 from pathlib import Path
-from tempfile import mkdtemp
 
 
 def train_and_export(data_dir, output_base, studies, settings, log, *, train_slice, test_slice):
-    """Train selected stations and return the new run directory containing their models."""
+    """Train selected stations and return the chosen output directory."""
     import numpy as np
     import pandas as pd
     from tensorflow import keras
@@ -31,9 +30,9 @@ def train_and_export(data_dir, output_base, studies, settings, log, *, train_sli
             outputs.append(y)
         data[x2] = inputs, outputs
 
-    run = Path(mkdtemp(prefix="ann_run_", dir=output_base))
+    run = Path(output_base)
     models = run / "models"
-    models.mkdir()
+    models.mkdir(parents=True, exist_ok=True)
     log(f"Run directory: {run}")
     templates = Path(__file__).resolve().parent
     mapped = []

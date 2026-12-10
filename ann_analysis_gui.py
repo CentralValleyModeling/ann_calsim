@@ -1147,7 +1147,7 @@ class AnnAnalysisGUI(tk.Tk):
                 from ann_training import train_and_export
                 run = train_and_export(path_data, output_base, studies, stations, self._log,
                                        train_slice=TRAIN_SLICE, test_slice=TEST_SLICE)
-                models, output_base = run / "models", run
+                models = run / "models"
             run_pipeline(path_data, output_base, studies, [s for s in stations if s != "X2_DIS"],
                          self._log, model_dir=models, include_x2="X2_DIS" in stations)
             self._log("\n✓ Pipeline finished successfully.")

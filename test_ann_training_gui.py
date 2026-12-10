@@ -11,13 +11,13 @@ class TrainingWorkflowTests(unittest.TestCase):
         gui = Mock()
         studies = [("base", "input.csv", "output.csv", "", "")]
         settings = {"RSAC092": (64, 12)}
-        run = Path("reports") / "ann_run_1"
+        run = Path("reports")
         with patch("ann_training.train_and_export", return_value=run) as train, \
                 patch("ann_analysis_gui.run_pipeline") as report:
             AnnAnalysisGUI._worker(gui, "data", "reports", studies, settings, True)
         train.assert_called_once_with("data", "reports", studies, settings, gui._log,
                                       train_slice=TRAIN_SLICE, test_slice=TEST_SLICE)
-        report.assert_called_once_with("data", run, studies, ["RSAC092"], gui._log,
+        report.assert_called_once_with("data", "reports", studies, ["RSAC092"], gui._log,
                                        model_dir=run / "models", include_x2=False)
 
     def test_export_failure_does_not_report_from_prior_models(self):

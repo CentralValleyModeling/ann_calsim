@@ -1,5 +1,5 @@
 """
-ANN Post-Processing Statistical Analysis GUI
+ANN Training and Statistical Analysis GUI
 ============================================
 
 A Tkinter GUI that automates the EC + X2 ANN evaluation pipeline extracted
@@ -19,7 +19,8 @@ Output subfolders (auto-created under the chosen output directory):
 from __future__ import annotations
 
 import os
-import sys
+import re
+from pathlib import Path
 import threading
 import traceback
 import queue
@@ -36,8 +37,6 @@ warnings.filterwarnings("ignore")
 # ---------------------------------------------------------------------------
 DEFAULT_DATA_DIR = r"C:\Users\hzamanis\Documents\Combined_buffer_30cm\ann_calsim_base_4Scenarios_SLR30cm_CC95_9k10kr1"
 DEFAULT_OUTPUT_DIR = os.path.join(DEFAULT_DATA_DIR, "SLR30cm_ann_4Scenarios_9k10Kr1")
-
-DEFAULT_EC_STATIONS = ["RSAC092", "ROLD024", "RSAC081", "RSAN018"]
 
 DEFAULT_STUDIES = [
     ("Base_1_slr30", "SLR30_1_input.csv", "SLR30_1_output.csv",
@@ -447,21 +446,13 @@ def _wp_pdf_helpers():
 # ===========================================================================
 # Main pipeline
 # ===========================================================================
-def run_pipeline(path_data, output_base, studies, ec_stations, log):
+def run_pipeline(path_data, output_base, studies, ec_stations, log, *, model_dir=None, include_x2=True):
     """
     studies: list of tuples (label, ec_in, ec_out, x2_in, x2_out)
     ec_stations: list of EC station names
     log: callable(msg) for progress messages
     """
-    # ensure annutilsr can be imported from path_data
-    if path_data not in sys.path:
-        sys.path.insert(0, path_data)
-
-    # annutilsr.load_model uses RELATIVE paths (e.g. 'RSAC092.h5'), so we must
-    # cd into the folder that contains the .h5 files and *-xyscaler.dump files.
-    original_cwd = os.getcwd()
-    os.chdir(path_data)
-    log(f"Working directory set to: {path_data}")
+    models = Path(path_data if model_dir is None else model_dir)
 
     import numpy as np
     import pandas as pd
@@ -471,15 +462,10 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
     from matplotlib.backends.backend_pdf import PdfPages
 
     log("Importing annutilsr (this may take 10-30 s while TensorFlow loads)...")
-    try:
-        import annutilsr
-    except Exception as e:
-        os.chdir(original_cwd)
-        raise RuntimeError(f"Could not import annutilsr from {path_data}: {e}")
+    import annutilsr
     log("annutilsr imported successfully.")
 
     # -----------------------------------------------------------------
-    # Patch annutilsr.load_model to use compile=False.
     # Old .h5 files were saved with an older Keras version whose
     # 'keras.metrics.mse' loss reference can't be deserialized in
     # Keras 3 / TF 2.16+. We only need the model for inference, so
@@ -487,22 +473,10 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
     # -----------------------------------------------------------------
     import joblib
     from tensorflow import keras as _keras
-    _ANNModel = annutilsr.ANNModel
-
-    def _patched_load_model(model_name):
-        model = _keras.models.load_model(f"{model_name}.h5", compile=False)
-        xscaler, yscaler = joblib.load(f"{model_name}-xyscaler.dump")
-        return _ANNModel(model_name, model, xscaler, yscaler)
-
-    annutilsr.load_model = _patched_load_model
-    log("Patched annutilsr.load_model to use compile=False (Keras 3 compatibility).")
-
-    # Sanity check: warn if expected model files are missing
-    missing = [f"{s}.h5" for s in ec_stations if not os.path.exists(os.path.join(path_data, f"{s}.h5"))]
-    if not os.path.exists(os.path.join(path_data, "X2_DIS.h5")):
-        missing.append("X2_DIS.h5")
-    if missing:
-        log(f"WARNING: missing model files in {path_data}: {missing}")
+    def load_model(name):
+        model = _keras.models.load_model(models / f"{name}.h5", compile=False)
+        xs, ys = joblib.load(models / f"{name}-xyscaler.dump")
+        return annutilsr.ANNModel(name, model, xs, ys)
 
     # --- Create output subfolders ---
     out_dirs = {k: os.path.join(output_base, v) for k, v in SUBFOLDERS.items()}
@@ -522,27 +496,18 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
     ec_results = {}
     ec_dir = out_dirs["ec_detailed"]
 
-    for base_label, in_file, out_file, _x2i, _x2o in studies:
+    for base_label, in_file, out_file, _x2i, _x2o in (studies if ec_stations else []):
         log(f"\n--- {base_label}: {in_file} / {out_file} ---")
-        try:
-            ec_dfin_raw = pd.read_csv(os.path.join(path_data, in_file), index_col=0, parse_dates=True)
-            ec_dfout_raw = pd.read_csv(os.path.join(path_data, out_file), index_col=0, parse_dates=True)
-        except Exception as e:
-            log(f"  ERROR reading files: {e}")
-            continue
+        ec_dfin_raw = pd.read_csv(os.path.join(path_data, in_file), index_col=0, parse_dates=True)
+        ec_dfout_raw = pd.read_csv(os.path.join(path_data, out_file), index_col=0, parse_dates=True)
         log(f"  Input {ec_dfin_raw.shape}  Output {ec_dfout_raw.shape}")
         ec_results[base_label] = {}
 
         for station in ec_stations:
             output_col = f"{station}_EC"
             if output_col not in ec_dfout_raw.columns:
-                log(f"    skip {station}: column {output_col} not found")
-                continue
-            try:
-                model = annutilsr.load_model(station)
-            except Exception as e:
-                log(f"    skip {station}: cannot load model ({e})")
-                continue
+                raise ValueError(f"{base_label}: column {output_col} not found")
+            model = load_model(station)
             xs, ys = model.xscaler, model.yscaler
             dfout_single = ec_dfout_raw[[output_col]].copy()
             dfin_sync, dfout_sync = annutilsr.synchronize(ec_dfin_raw, dfout_single)
@@ -634,22 +599,13 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
     log("=" * 70)
     x2_dir = out_dirs["x2_detailed"]
     x2_results = {}
-    try:
-        x2_model = annutilsr.load_model("X2_DIS")
-    except Exception as e:
-        log(f"  ERROR loading X2_DIS model: {e}")
-        x2_model = None
-
-    if x2_model is not None:
+    if include_x2:
+        x2_model = load_model("X2_DIS")
         xscaler, yscaler = x2_model.xscaler, x2_model.yscaler
         for base_label, _eci, _eco, in_file, out_file in studies:
             log(f"\n--- {base_label}: {in_file} / {out_file} ---")
-            try:
-                dfin_raw = pd.read_csv(os.path.join(path_data, in_file), index_col=0, parse_dates=True)
-                dfout_raw = pd.read_csv(os.path.join(path_data, out_file), index_col=0, parse_dates=True)
-            except Exception as e:
-                log(f"  ERROR reading X2 files: {e}")
-                continue
+            dfin_raw = pd.read_csv(os.path.join(path_data, in_file), index_col=0, parse_dates=True)
+            dfout_raw = pd.read_csv(os.path.join(path_data, out_file), index_col=0, parse_dates=True)[["X2_DIS"]]
 
             dfin_sync, dfout_sync = annutilsr.synchronize(dfin_raw, dfout_raw)
             dfin_scaled = pd.DataFrame(xscaler.transform(dfin_sync), index=dfin_sync.index, columns=dfin_sync.columns)
@@ -877,8 +833,15 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
     log("PHASE 5: Combined all-case PDFs")
     log("=" * 70)
 
-    # EC combined
-    ec_combo_dir = out_dirs["ec_combo"]
+    if ec_wp:
+        _combined_ec(ec_wp, wp_helpers, out_dirs["ec_combo"], log)
+    if x2_wp:
+        _combined_x2(x2_wp, wp_helpers, out_dirs["x2_combo"], log)
+    log(f"ALL DONE. {len(studies)} studies processed. Results in: {output_base}")
+
+
+def _combined_ec(ec_wp, wp_helpers, ec_combo_dir, log):
+    from matplotlib.backends.backend_pdf import PdfPages
     r1 = os.path.join(ec_combo_dir, "EC_AllCases_WholePeriod_Full_Report.pdf")
     with PdfPages(r1) as pdf:
         for base_label, base_wp in ec_wp.items():
@@ -905,8 +868,8 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
                 wp_helpers.ec_wp_monthly_page(pdf, station, wp)
     log(f"  -> {os.path.basename(r2)}")
 
-    # X2 combined
-    x2_combo_dir = out_dirs["x2_combo"]
+def _combined_x2(x2_wp, wp_helpers, x2_combo_dir, log):
+    from matplotlib.backends.backend_pdf import PdfPages
     r3 = os.path.join(x2_combo_dir, "X2_AllCases_WholePeriod_Full_Report.pdf")
     with PdfPages(r3) as pdf:
         for base_label, wp in x2_wp.items():
@@ -924,10 +887,6 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
             wp_helpers.x2_wp_monthly_page(pdf, base_label, wp)
     log(f"  -> {os.path.basename(r4)}")
 
-    log("\n" + "=" * 70)
-    log(f"ALL DONE. {len(studies)} studies processed. Results in: {output_base}")
-    log("=" * 70)
-    os.chdir(original_cwd)
 
 
 # ===========================================================================
@@ -936,7 +895,7 @@ def run_pipeline(path_data, output_base, studies, ec_stations, log):
 class AnnAnalysisGUI(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("ANN Statistical Analysis — Automation GUI")
+        self.title("ANN training, Fortran export and post-processing")
         self.geometry("1100x760")
 
         self.log_queue: "queue.Queue[str]" = queue.Queue()
@@ -965,15 +924,34 @@ class AnnAnalysisGUI(tk.Tk):
 
         dir_frame.columnconfigure(1, weight=1)
 
-        # --- EC stations frame ---
-        stn_frame = ttk.LabelFrame(self, text="EC stations (comma-separated)")
-        stn_frame.pack(fill="x", padx=8, pady=6)
-        self.var_stations = tk.StringVar(value=", ".join(DEFAULT_EC_STATIONS))
-        ttk.Entry(stn_frame, textvariable=self.var_stations).pack(fill="x", padx=6, pady=4)
+        tabs = ttk.Notebook(self)
+        tabs.pack(fill="both", expand=True, padx=8)
+        studies_tab = ttk.Frame(tabs)
+        stn_frame = ttk.Frame(tabs)
+        tabs.add(studies_tab, text="Study CSVs")
+        tabs.add(stn_frame, text="Stations and training options")
+        ttk.Label(stn_frame, text="Only listed stations will run. Select a row to edit it.").pack(anchor="w")
+        self.stations = ttk.Treeview(stn_frame, columns=("station", "batch", "epochs"),
+                                     show="headings", height=5, selectmode="browse")
+        for col, title in zip(self.stations["columns"], ("Station", "Batch size", "Maximum epochs")):
+            self.stations.heading(col, text=title)
+        self.stations.pack(fill="both", expand=True)
+        self.stations.bind("<<TreeviewSelect>>", self._show_station)
+        edit = ttk.Frame(stn_frame)
+        edit.pack(fill="x")
+        self.station_fields = []
+        for title, initial in (("Station", ""), ("Batch size", "128"), ("Epochs", "3000")):
+            ttk.Label(edit, text=title).pack(side="left")
+            var = tk.StringVar(value=initial)
+            self.station_fields.append(var)
+            ttk.Entry(edit, textvariable=var, width=15).pack(side="left", padx=4)
+        ttk.Button(edit, text="Add / update by name", command=self._set_station).pack(side="left")
+        ttk.Button(edit, text="Remove selected", command=self._remove_station).pack(side="left")
+        self._reset_stations()
 
         # --- Studies table frame ---
         studies_frame = ttk.LabelFrame(
-            self, text="Studies (add / remove rows — supports any number of studies)")
+            studies_tab, text="Study files (type paths or double-click a path to browse)")
         studies_frame.pack(fill="both", expand=True, padx=8, pady=6)
 
         header = ttk.Frame(studies_frame)
@@ -1002,12 +980,18 @@ class AnnAnalysisGUI(tk.Tk):
             self._add_study_row(*s)
 
         # buttons
-        btns = ttk.Frame(self)
+        btns = ttk.Frame(studies_tab)
         btns.pack(fill="x", padx=8, pady=4)
         ttk.Button(btns, text="+ Add study", command=lambda: self._add_study_row()).pack(side="left", padx=4)
         ttk.Button(btns, text="Clear all", command=self._clear_rows).pack(side="left", padx=4)
         ttk.Button(btns, text="Reset defaults", command=self._reset_defaults).pack(side="left", padx=4)
-        self.btn_run = ttk.Button(btns, text="▶  Run Analysis", command=self._on_run)
+        run_bar = ttk.Frame(self)
+        run_bar.pack(fill="x", padx=8, pady=4)
+        self.train_first = tk.BooleanVar(value=False)
+        for label, value in (("Reports from saved models", False), ("Train, export and report", True)):
+            ttk.Radiobutton(run_bar, text=label, variable=self.train_first,
+                            value=value).pack(side="left", padx=4)
+        self.btn_run = ttk.Button(run_bar, text="Choose report folder and run", command=self._on_run)
         self.btn_run.pack(side="right", padx=4)
 
         # --- Log frame ---
@@ -1026,7 +1010,10 @@ class AnnAnalysisGUI(tk.Tk):
         vars_ = [tk.StringVar(value=v) for v in (label, ec_in, ec_out, x2_in, x2_out)]
         widths = [18, 22, 22, 22, 22]
         for i, (v, w) in enumerate(zip(vars_, widths)):
-            ttk.Entry(row, textvariable=v, width=w).grid(row=0, column=i, padx=2, pady=1)
+            entry = ttk.Entry(row, textvariable=v, width=w)
+            entry.grid(row=0, column=i, padx=2, pady=1)
+            if i:
+                entry.bind("<Double-1>", lambda event, var=v: self._browse_csv(var))
         btn = ttk.Button(row, text="×", width=3,
                          command=lambda: self._remove_row(row_dict))
         btn.grid(row=0, column=5, padx=2, pady=1)
@@ -1047,7 +1034,45 @@ class AnnAnalysisGUI(tk.Tk):
             self._add_study_row(*s)
         self.var_data.set(DEFAULT_DATA_DIR)
         self.var_out.set(DEFAULT_OUTPUT_DIR)
-        self.var_stations.set(", ".join(DEFAULT_EC_STATIONS))
+        self._reset_stations()
+
+    def _browse_csv(self, var):
+        path = filedialog.askopenfilename(parent=self, initialdir=self.var_data.get(),
+                                          filetypes=[("Study CSV", "*.csv")])
+        if path:
+            var.set(path)
+
+    def _reset_stations(self):
+        self.stations.delete(*self.stations.get_children())
+        for station, batch, epochs in (("RSAC092", 128, 8000), ("ROLD024", 32, 10000),
+                                       ("RSAC081", 128, 10000), ("RSAN018", 64, 10000),
+                                       ("X2_DIS", 128, 10000)):
+            self.stations.insert("", "end", iid=station, values=(station, batch, epochs))
+
+    def _show_station(self, event):
+        for item in self.stations.selection():
+            for var, value in zip(self.station_fields, self.stations.item(item, "values")):
+                var.set(value)
+
+    def _remove_station(self):
+        for item in self.stations.selection():
+            self.stations.delete(item)
+
+    def _set_station(self):
+        station, batch, epochs = (v.get().strip() for v in self.station_fields)
+        station = station.upper()
+        if not re.fullmatch(r"[A-Z0-9_]+", station):
+            messagebox.showerror("Station", "Use a station ID containing letters, digits or underscores.")
+            return
+        if not all(re.fullmatch(r"[0-9]+", v) and int(v) > 0 for v in (batch, epochs)):
+            messagebox.showerror("Training options", "Batch size and epochs must be positive integers.")
+            return
+        values = (station, batch, epochs)
+        if self.stations.exists(station):
+            self.stations.item(station, values=values)
+        else:
+            self.stations.insert("", "end", iid=station, values=values)
+        self.stations.selection_set(station)
 
     def _browse_data(self):
         d = filedialog.askdirectory(initialdir=self.var_data.get() or os.getcwd(),
@@ -1062,32 +1087,40 @@ class AnnAnalysisGUI(tk.Tk):
             self.var_out.set(d)
 
     # ---- Run ---------------------------------------------------
-    def _collect_studies(self):
+    def _collect_studies(self, data, stations):
         studies = []
+        labels = set()
         for r in self.study_rows:
             vals = [v.get().strip() for v in r["vars"]]
             if not any(vals):
                 continue
-            if not all(vals):
-                raise ValueError(f"Incomplete study row: {vals}")
+            label = vals[0]
+            if not re.fullmatch(r"[\w -]+", label) or label.casefold() in labels:
+                raise ValueError(f"Use a unique study label with letters, digits, spaces, '-' or '_': {label!r}")
+            labels.add(label.casefold())
+            required = []
+            if any(s != "X2_DIS" for s in stations):
+                required.extend(vals[1:3])
+            if "X2_DIS" in stations:
+                required.extend(vals[3:5])
+            for name in required:
+                if not name or not (Path(data) / name).is_file():
+                    raise ValueError(f"{label}: missing study CSV: {name!r}")
             studies.append(tuple(vals))
         return studies
 
     def _on_run(self):
         try:
             path_data = self.var_data.get().strip()
-            output_base = self.var_out.get().strip()
             if not path_data or not os.path.isdir(path_data):
                 messagebox.showerror("Error", "Data folder does not exist.")
                 return
-            if not output_base:
-                messagebox.showerror("Error", "Output folder is required.")
-                return
-            stations = [s.strip() for s in self.var_stations.get().split(",") if s.strip()]
+            stations = {s: tuple(map(int, self.stations.item(s, "values")[1:]))
+                        for s in self.stations.get_children()}
             if not stations:
-                messagebox.showerror("Error", "At least one EC station is required.")
+                messagebox.showerror("Error", "Add at least one station.")
                 return
-            studies = self._collect_studies()
+            studies = self._collect_studies(path_data, stations)
             if not studies:
                 messagebox.showerror("Error", "At least one study is required.")
                 return
@@ -1095,17 +1128,28 @@ class AnnAnalysisGUI(tk.Tk):
             messagebox.showerror("Error", str(e))
             return
 
-        os.makedirs(output_base, exist_ok=True)
+        output_base = filedialog.askdirectory(parent=self, title="Where should the reports be saved?",
+                                              initialdir=self.var_out.get() or path_data)
+        if not output_base:
+            return
+        self.var_out.set(output_base)
         self.btn_run.configure(state="disabled")
-        self._log(f"Starting analysis: {len(studies)} studies, {len(stations)} EC stations")
+        self._log(f"Starting run: {len(studies)} studies, {len(stations)} stations")
         t = threading.Thread(target=self._worker,
-                             args=(path_data, output_base, studies, stations),
+                             args=(path_data, output_base, studies, stations, self.train_first.get()),
                              daemon=True)
         t.start()
 
-    def _worker(self, path_data, output_base, studies, stations):
+    def _worker(self, path_data, output_base, studies, stations, train_first):
         try:
-            run_pipeline(path_data, output_base, studies, stations, self._log)
+            models = Path(path_data)
+            if train_first:
+                from ann_training import train_and_export
+                run = train_and_export(path_data, output_base, studies, stations, self._log,
+                                       train_slice=TRAIN_SLICE, test_slice=TEST_SLICE)
+                models, output_base = run / "models", run
+            run_pipeline(path_data, output_base, studies, [s for s in stations if s != "X2_DIS"],
+                         self._log, model_dir=models, include_x2="X2_DIS" in stations)
             self._log("\n✓ Pipeline finished successfully.")
         except Exception:
             self._log("\n✗ ERROR:")

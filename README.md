@@ -45,7 +45,15 @@ The repo contains jupyter notebooks and python code in two files. The starting p
 * Training and Testing. The [ANN training notebook](TF_EC_X2_training_DCR30cmSLR.ipynb) uses the csv files and builds, trains, saves and tests the neural network
 * Fortran export. After training, select the stations and directories in **Direct FNET export**, then run the last two cells. The first writes station FNETs from their `.h5` models. The second reads the matching `STATION-xyscaler.dump` files and writes `ann.f90` alongside them in `exported_fnets`. Use trusted dumps from the same training run. Neither step overwrites its template.
 * The scaling exporter replaces only numeric literals, using the variable names in the module, `calcdaily`, and `calcX2daily`. EC stations share seven input scalers; X2 has its own EXP and SAC overrides but shares the tide scaler with EC. Conflicting shared values at export precision stop the export. For a station subset, unselected output scalers stay unchanged, but changed shared inputs also affect unselected stations using that `ann.f90`.
-* Post-processing. Run `python ann_analysis_gui.py` and select a data folder containing `annutilsr.py`, the trained `.h5` models, their `-xyscaler.dump` files, and each study's EC and X2 input/output csv files. The tool writes statistics, comparison time series, and PDF reports to the output folder. The evaluation cells at the end of [TF_EC_X2_training_base_dcr_2025.ipynb](TF_EC_X2_training_base_dcr_2025.ipynb) produce the same reports from within the notebook.
+
+### Train and report in the GUI
+
+1. Run `python ann_analysis_gui.py` in the training environment. Choose your data folder. On **Study CSVs**, enter one uniquely labeled row per study. Type filenames relative to the data folder or double-click a path to browse. Supply the EC pair if training EC stations and the X2 pair if training `X2_DIS`.
+2. On **Stations and training options**, list only the stations you want. To change a row, select it, edit its batch size and maximum epochs, then click **Add / update by name**. For EC, use the station ID without the `_EC` suffix.
+3. Select **Train, export and report**, then **Choose report folder and run**. Canceling the folder picker starts nothing. Training pools the listed studies using the GUI's calibration period (1940–2021), with an 80/20 calibration split for early stopping; the reports also evaluate the testing period (1922–1939). Supply daily inputs and targets covering both periods.
+4. Watch the GUI log for the station, completed epoch, training loss and validation loss. The terminal also shows Keras `verbose=2` output. The chosen folder gets a new `ann_run_*` subfolder with `models` (models and matching scaler dumps), `exported_fnets` (FNETs and `ann.f90` for mapped stations), and the statistics, time series and PDF reports for those same studies and selected stations. Unmapped stations can still be trained and evaluated.
+
+To skip training and export, choose **Reports from saved models**. Put the trusted `.h5` and matching `-xyscaler.dump` files in the data folder. Reports are written directly under the selected output folder. The [base DCR notebook](TF_EC_X2_training_base_dcr_2025.ipynb) also provides notebook-based evaluation.
 
 ## Data Location Note
 
